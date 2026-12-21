@@ -315,7 +315,7 @@ local function findCurrencyLabels()
     for _, o in ipairs(pg:GetDescendants()) do
         if (o:IsA("TextLabel") or o:IsA("TextButton")) and not isOwn(o) and visible(o) and numberOf(o) then
             local c = o.AbsolutePosition + o.AbsoluteSize / 2
-            if o.AbsoluteSize.X > 0 and c.Y < 100 and c.X > cam.ViewportSize.X * 0.55 then
+            if o.AbsoluteSize.X > 0 and c.Y < cam.ViewportSize.Y * 0.2 and c.X > cam.ViewportSize.X * 0.55 then
                 table.insert(found, { label = o, x = o.AbsolutePosition.X + o.AbsoluteSize.X, y = c.Y })
             end
         end
@@ -325,7 +325,7 @@ local function findCurrencyLabels()
     for _, top in ipairs(found) do
         for _, low in ipairs(found) do
             local dy = low.y - top.y
-            if dy > 12 and dy < 80 and math.abs(top.x - low.x) < 40 then
+            if dy > 5 and dy < cam.ViewportSize.Y * 0.12 and math.abs(top.x - low.x) < cam.ViewportSize.X * 0.06 then
                 local digits = #tostring(numberOf(top.label)) + #tostring(numberOf(low.label))
                 if digits > best then
                     best, goldLabel, gemLabel = digits, top.label, low.label
@@ -337,13 +337,25 @@ end
 
 local lastGold, lastGem
 
+-- Số dư chỉ đúng khi thanh trên cùng của lobby đang hiện; trong trận thì dùng số đã lưu
+local function topbarShown()
+    local b = findByPath(CONFIG.LOBBY_MARK)
+    return isButton(b) and visible(b)
+end
+
 local function getGold()
+    if not topbarShown() then
+        return lastGold
+    end
     findCurrencyLabels()
     lastGold = goldLabel and numberOf(goldLabel) or lastGold
     return lastGold
 end
 
 local function getGem()
+    if not topbarShown() then
+        return lastGem
+    end
     findCurrencyLabels()
     lastGem = gemLabel and numberOf(gemLabel) or lastGem
     return lastGem
@@ -505,10 +517,11 @@ for i, r in ipairs(RANK_ORDER) do
 end
 -- Mức trần khi dò độ khó: S+ = không giới hạn, Hardest leo tới mức cao nhất tạo được
 local CEILING_RANK = "S+"
+local blockedS = false -- true khi game báo chưa đủ Prestige 3: chỉ chọn tối đa A-
 
 -- true nếu rank r cao hơn CEILING_RANK (ví dụ A+, S-, S, S+)
 local function rankTooHigh(r)
-    return r ~= nil and RANK_INDEX[r] ~= nil and RANK_INDEX[r] > RANK_INDEX[CEILING_RANK]
+    return r ~= nil and RANK_INDEX[r] ~= nil and RANK_INDEX[r] > RANK_INDEX[blockedS and "A-" or CEILING_RANK]
 end
 
 -- Chọn độ khó thủ công trong menu: "Hardest" (mặc định: leo tới mức cao nhất) hoặc
@@ -520,6 +533,9 @@ local DIFF_OPTIONS = { "Hardest", "A-", "S-" }
 local function targetRank()
     local t = state.targetDifficulty
     if t and t ~= "Hardest" and t ~= "" and RANK_INDEX[t] then
+        if blockedS and RANK_INDEX[t] > RANK_INDEX["A-"] then
+            return "A-"
+        end
         return t
     end
     return nil
@@ -563,7 +579,8 @@ local function getPrestige()
         live = tonumber(value.Value)
     end
     local saved = state.levelUser == player.UserId and state.prestige or nil
-    return live or slotPrestige or saved
+    local mine = state.stats and state.stats[tostring(player.UserId)]
+    return live or slotPrestige or saved or (mine and mine.prestige)
 end
 
 local function getLevel()
@@ -718,7 +735,7 @@ local function buildMenu()
     local checkStatBtn = mk("Check Stat", UDim2.new(0.5, 4, 0, 218), UDim2.new(0.5, -14, 0, 30))
     local statPopup
     local statToken = 0
-    checkStatBtn.MouseButton1Click:Connect(function()
+    local function showStat()
         statToken += 1
         local token = statToken
         task.spawn(function()
@@ -759,7 +776,7 @@ local function buildMenu()
                 return l
             end
             row(8, "👤 <b>" .. player.Name .. "</b>", Color3.new(1, 1, 1))
-            row(36, "⭐ Prestige: <b>" .. tostring(getPrestige() or "?") .. "</b>")
+            local presRow = row(36, "⭐ Prestige: <b>" .. tostring(getPrestige() or "?") .. "</b>")
             local banRow = row(62, "🛡️ Shadow ban: <b>" .. banStatus .. "</b>")
             local goldRow = row(88, "💰 Vàng: <b>" .. formatNumber(gold) .. "</b>", Color3.fromRGB(255, 205, 90))
             local gemRow = row(114, "💎 Gems: <b>" .. formatNumber(gem) .. "</b>", Color3.fromRGB(110, 200, 255))
@@ -782,6 +799,7 @@ local function buildMenu()
             -- cập nhật liên tục cho tới khi bấm X
             task.spawn(function()
                 while p.Parent do
+                    presRow.Text = "⭐ Prestige: <b>" .. tostring(getPrestige() or "?") .. "</b>"
                     banRow.Text = "🛡️ Shadow ban: <b>" .. banStatus .. "</b>"
                     goldRow.Text = "💰 Vàng: <b>" .. formatNumber(getGold()) .. "</b>"
                     gemRow.Text = "💎 Gems: <b>" .. formatNumber(getGem()) .. "</b>"
@@ -789,6 +807,12 @@ local function buildMenu()
                 end
             end)
         end)
+    end
+    checkStatBtn.MouseButton1Click:Connect(showStat)
+    task.delay(0.3, function() -- bật script là tự mở bảng stat
+        if gui.Parent then
+            showStat()
+        end
     end)
 
     -- Nút chọn độ khó: bấm để chuyển vòng qua Hardest -> A- -> S- -> Hardest...
@@ -809,6 +833,9 @@ local function buildMenu()
             end
         end
         state.targetDifficulty = DIFF_OPTIONS[(idx % #DIFF_OPTIONS) + 1]
+        if blockedS and state.targetDifficulty == "S-" then
+            state.targetDifficulty = "Hardest" -- đang bị khóa S-, bỏ qua
+        end
         saveState()
         refreshDiff()
         log("Độ khó đã chọn:", state.targetDifficulty)
@@ -1126,6 +1153,34 @@ local function settleNotify()
     end
 end
 
+-- Chờ xem game có báo "chưa đạt cấp độ danh tiếng 3+" không; có thì khóa luôn S-
+local function checkPrestigeBlock()
+    local t0 = tick()
+    repeat
+        local root = playerGui() and playerGui():FindFirstChild("Interface")
+        if root then
+            for _, d in ipairs(root:GetDescendants()) do
+                if d:IsA("TextLabel") and (string.find(d.Text, "danh tiếng 3", 1, true)
+                    or string.find(string.lower(d.Text), "prestige 3", 1, true))
+                    and string.find(d.Text, "+", 1, true) and visible(d) then
+                    blockedS = true
+                    if state.targetDifficulty == "S-" then
+                        state.targetDifficulty = "A-"
+                        saveState()
+                        if env.AOTR_REFRESH_DIFF then
+                            env.AOTR_REFRESH_DIFF()
+                        end
+                    end
+                    log("Chưa đủ Prestige 3 -> chỉ chọn tối đa A-")
+                    return true
+                end
+            end
+        end
+        task.wait(0.05)
+    until tick() - t0 > 0.5
+    return false
+end
+
 local function findForward()
     local btn = findByPath(FORWARD)
     if isButton(btn) and visible(btn) then
@@ -1218,6 +1273,9 @@ local function goToExactRank(target)
         quickPress(btn)
         tries += 1
         task.wait(SPAM_GAP)
+        if curIdx and curIdx >= RANK_INDEX["A-"] and tgtIdx > curIdx and checkPrestigeBlock() then
+            return true -- game không cho lên S-: giữ A-
+        end
     end
     return true
 end
@@ -1244,7 +1302,7 @@ local function pressMaxDifficulty(step)
         closeNotifyIfAny(0)
         local cur = parseRank(diffSignature())
 
-        if cur == CEILING_RANK then
+        if cur == (blockedS and "A-" or CEILING_RANK) then
             log("Đã tới đúng mức trần cho phép:", cur)
             return true
         end
@@ -1267,6 +1325,9 @@ local function pressMaxDifficulty(step)
             quickPress(btn)
             presses += 1
             task.wait(SPAM_GAP)
+            if cur and RANK_INDEX[cur] >= RANK_INDEX["A-"] and checkPrestigeBlock() then
+                return true
+            end
         end
     end
     return true
@@ -1323,6 +1384,7 @@ local function pressCreate(step)
                 if not goToExactRank(manual) then
                     return false
                 end
+                manual = targetRank() or manual
                 rankText = diffSignature()
                 curRank = parseRank(rankText)
             end
@@ -1890,6 +1952,7 @@ pcall(function()
         state.lobbyPlaceId = data.lobbyPlaceId
         state.total = data.total
         state.rank = data.rank
+        state.stats = data.stats
         state.prestige = data.prestige
         state.level, state.levelUser = data.level, data.levelUser
         state.miniX, state.miniY = data.miniX, data.miniY
@@ -1903,6 +1966,7 @@ pcall(function()
         state.lobbyPlaceId = env.AOTR_FARM_STATE.lobbyPlaceId
         state.total = env.AOTR_FARM_STATE.total
         state.rank = env.AOTR_FARM_STATE.rank
+        state.stats = env.AOTR_FARM_STATE.stats
         state.prestige = env.AOTR_FARM_STATE.prestige
         state.level, state.levelUser = env.AOTR_FARM_STATE.level, env.AOTR_FARM_STATE.levelUser
         state.miniX, state.miniY = env.AOTR_FARM_STATE.miniX, env.AOTR_FARM_STATE.miniY
@@ -1934,6 +1998,213 @@ saveState = function()
         end)
     end
 end
+
+-- ======================= LƯU SỐ DƯ Ở LOBBY ĐỂ XEM TRONG TRẬN =======================
+local iconBeside
+local loggedNumbers = false
+if type(state.stats) ~= "table" then
+    state.stats = {}
+end
+local saved = state.stats[tostring(player.UserId)] -- lưu riêng từng acc
+if saved then
+    lastGold, lastGem = saved.gold, saved.gem
+end
+
+-- Ảnh icon nằm ngay bên phải ô số
+function iconBeside(label)
+    if not label then
+        return nil
+    end
+    local right = label.AbsolutePosition.X + label.AbsoluteSize.X
+    local mid = label.AbsolutePosition.Y + label.AbsoluteSize.Y / 2
+    for _, o in ipairs(playerGui():GetDescendants()) do
+        if (o:IsA("ImageLabel") or o:IsA("ImageButton")) and o.Image ~= "" and visible(o) then
+            local dx = o.AbsolutePosition.X + o.AbsoluteSize.X / 2 - right
+            local dy = o.AbsolutePosition.Y + o.AbsoluteSize.Y / 2 - mid
+            if dx > 0 and dx < 90 and math.abs(dy) < 20 and o.AbsoluteSize.X < 90 then
+                return o.Image
+            end
+        end
+    end
+    return nil
+end
+
+-- Hàng ô phần thưởng = hàng có nhiều ô số nằm ngang nhau nhất (bỏ qua bảng chỉ số)
+local function rewardRow(root)
+    local rows, best = {}, {}
+    for _, d in ipairs(root:GetDescendants()) do
+        if d:IsA("TextLabel") and visible(d) and numberOf(d) then
+            local y = d.AbsolutePosition.Y + d.AbsoluteSize.Y / 2
+            local row
+            for _, r in ipairs(rows) do
+                if math.abs(r.y - y) < 6 then
+                    row = r
+                end
+            end
+            if not row then
+                row = { y = y }
+                table.insert(rows, row)
+            end
+            table.insert(row, d)
+            if #row > #best then
+                best = row
+            end
+        end
+    end
+    table.sort(best, function(a, b)
+        return a.AbsolutePosition.X < b.AbsolutePosition.X
+    end)
+    return #best >= 2 and best or {}
+end
+
+-- Khung của riêng 1 ô: leo lên tới khi khung cha chứa thêm ô số khác
+local function tileOf(label, row)
+    local node = label
+    while node.Parent do
+        for _, other in ipairs(row) do
+            if other ~= label and other:IsDescendantOf(node.Parent) then
+                return node
+            end
+        end
+        node = node.Parent
+    end
+    return node
+end
+
+local function tileInfo(tile, entry)
+    local isExp, isGem, isGold = false, false, false
+    local list = tile:GetDescendants()
+    table.insert(list, tile)
+    for _, o in ipairs(list) do
+        local name = string.lower(o.Name)
+        if name == "gem" or name == "gems" then
+            isGem = true
+        elseif name == "gold" then
+            isGold = true
+        end
+        if (o:IsA("ImageLabel") or o:IsA("ImageButton")) and o.Image ~= "" then
+            isGem = isGem or o.Image == entry.gemIcon
+            isGold = isGold or o.Image == entry.goldIcon
+        elseif o:IsA("TextLabel") and string.upper(o.Text) == "EXP" then
+            isExp = true
+        end
+    end
+    return isExp, isGold, isGem
+end
+
+local function addRewards()
+    local key = tostring(player.UserId)
+    local entry = state.stats[key] or {}
+    state.stats[key] = entry
+    local root = findByPath({ "Interface", "Rewards" })
+    if not root then
+        log("Không thấy bảng Interface.Rewards")
+        return
+    end
+    local gold, gem = 0, 0
+
+    -- Ghi cấu trúc bảng thưởng ra file để chỉnh cho đúng nếu cộng sai
+    if typeof(writefile) == "function" then
+        local lines = {}
+        for _, d in ipairs(root:GetDescendants()) do
+            pcall(function()
+                local line = d:GetFullName() .. " | " .. d.ClassName
+                if d:IsA("TextLabel") or d:IsA("TextButton") then
+                    line ..= " | Text=" .. d.Text
+                end
+                if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+                    line ..= " | Image=" .. d.Image
+                end
+                for k, v in pairs(d:GetAttributes()) do
+                    line ..= " | " .. k .. "=" .. tostring(v)
+                end
+                table.insert(lines, line)
+            end)
+        end
+        table.insert(lines, "Icon lobby: gold=" .. tostring(entry.goldIcon) .. " gem=" .. tostring(entry.gemIcon))
+        pcall(writefile, "aotr_reward.txt", table.concat(lines, "\n"))
+    end
+    -- Vàng: ô nhận ra được; không thì là ô số lớn (từ 1.000) nằm sau cùng, vì ô EXP đứng trước vàng
+    local row = rewardRow(root)
+    local known, guess
+    for _, label in ipairs(row) do
+        local isExp, isGold, isGem = tileInfo(tileOf(label, row), entry)
+        local n = numberOf(label)
+        if isGem then
+            gem += n
+        elseif isGold then
+            known = n
+        elseif not isExp and n >= 1000 then
+            guess = n
+        end
+    end
+    gold = known or guess or 0
+
+    entry.gold = entry.gold and entry.gold + gold
+    entry.gem = entry.gem and entry.gem + gem
+    lastGold, lastGem = entry.gold, entry.gem
+    saveState()
+    log(("Cộng phần thưởng: vàng +%d, gem +%d"):format(gold, gem))
+    if gold == 0 then
+        log("Chưa nhận ra ô vàng, số ô trong hàng thưởng:", #row)
+    end
+end
+
+-- Mỗi lần bảng phần thưởng hiện ra thì cộng đúng 1 lần
+task.spawn(function()
+    local counted = false
+    while env.AOTR_SESSION == SESSION do
+        local b = findByPath(CONFIG.LeavePath)
+        if isButton(b) and visible(b) then
+            if not counted then
+                counted = true
+                task.wait(1.5) -- chờ số phần thưởng hiện đủ
+                local ok, err = pcall(addRewards)
+                if not ok then
+                    log("Lỗi cộng phần thưởng:", tostring(err))
+                end
+            end
+        else
+            counted = false
+        end
+        task.wait(0.2)
+    end
+end)
+
+task.spawn(function()
+    while env.AOTR_SESSION == SESSION do
+        pcall(function()
+            if topbarShown() then
+                local gold, gem, prestige = getGold(), getGem(), getPrestige()
+                if not goldLabel and not loggedNumbers then
+                    loggedNumbers = true
+                    local cam = workspace.CurrentCamera
+                    log("Không tìm thấy ô vàng/gem. Màn hình:", tostring(cam.ViewportSize))
+                    for _, o in ipairs(playerGui():GetDescendants()) do
+                        if o:IsA("TextLabel") and not isOwn(o) and visible(o) and numberOf(o) then
+                            log(o:GetFullName(), o.Text, tostring(o.AbsolutePosition), tostring(o.AbsoluteSize))
+                        end
+                    end
+                end
+                local key = tostring(player.UserId)
+                local old = state.stats[key] or {}
+                if gold ~= old.gold or gem ~= old.gem or prestige ~= old.prestige then
+                    log("Lưu ở lobby: vàng", gold, "| gem", gem)
+                    state.stats[key] = { gold = gold, gem = gem, prestige = prestige,
+                        goldIcon = old.goldIcon, gemIcon = old.gemIcon }
+                    saveState()
+                end
+                -- nhớ hình icon vàng/gem để nhận ra chúng trong bảng phần thưởng
+                local entry = state.stats[key]
+                if entry and not (entry.goldIcon and entry.gemIcon) then
+                    entry.goldIcon, entry.gemIcon = iconBeside(goldLabel), iconBeside(gemLabel)
+                    saveState()
+                end
+            end
+        end)
+        task.wait(2)
+    end
+end)
 
 -- ======================= ANTI-IDLE =======================
 table.insert(connections, player.Idled:Connect(function()
@@ -2264,7 +2535,7 @@ local function handleEnd()
         log("Xong mission", state.count, "| cấp", getLevel() or "?", "| rank", state.rank or "?")
     end
     local full = state.count >= cycleLimit()
-    task.wait(full and CONFIG.LeaveDelay or 1)
+    task.wait(full and math.max(CONFIG.LeaveDelay, 3) or 3) -- chờ đọc xong phần thưởng
 
     if full then
         local leave = findLeaveButton()
