@@ -79,7 +79,7 @@ local CONFIG = {
     FullCheckDump = false, -- true = ghi MỌI giá trị vào aotr_check.txt khi kiểm tra shadow ban (chậm hơn)
 
     -- Thời gian chờ (giây). Tốc độ tạo mission nằm ở phần STEPS bên dưới.
-    LobbyDelay = 2,         -- ở menu bao lâu thì bắt đầu tạo mission (đợi 2s cho chắc rồi mới tạo)
+    LobbyDelay = 4,         -- ở menu bao lâu thì bắt đầu tạo mission (đợi 4s cho chắc rồi mới tạo)
 }
 
 -- Các bước tạo mission, lấy đúng thứ tự và thời gian chờ từ macro mới nhất bạn ghi
