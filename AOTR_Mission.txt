@@ -3,6 +3,8 @@
 -- Nếu rank cao nhất không tạo được thì tự bấm "<" lùi 1 nấc rồi thử CREATE lại.
 -- Cấp 80 trở lên VÀ rank mission A- trở lên: chỉ bấm "Tạo lại", không LEAVE. Còn lại: đủ 10 mission thì LEAVE rồi tạo mới.
 -- Ở ngoài lobby thì tự tạo mission.
+-- Độ khó: Hardest | Hardest no S- (tối đa A+) | A- | S-. Mission S- trở lên: không bấm No Perks, No Skills, Nightmare, Fatigue, Evolution (3 cái sau tự bật).
+-- Cài đặt trong menu (độ khó, Auto, vị trí, thu gọn, bảng stat) được lưu cho lần chạy sau. Riêng nút DỪNG thì không.
 -- Chạy nền: kick người chơi vừa vào ngay lập tức + tự bấm YES khi hiện "Are you still playing?"
 
 -- Chờ game tải xong (auto execute / sau teleport script thường chạy quá sớm)
@@ -123,8 +125,18 @@ local MODIFIERS = {
     "No Perks", "No Skills", "No Memories", "Nightmare", "Oddball", "Injury Prone",
     "Chronic Injuries", "Fog", "Glass Cannon", "Time Trial", "Fatigue", "Evolution",
 }
--- Mission S- (hoặc cao hơn) chỉ bật 2 modifier này; muốn đổi thì sửa danh sách ở đây
-local S_MODIFIERS = { "No Perks", "No Skills" }
+-- Mission S- (hoặc cao hơn): bật tất cả TRỪ các modifier trong danh sách này
+-- Nightmare, Fatigue, Evolution: độ khó S- tự bật và khóa sẵn nên không bấm
+local S_SKIP = {
+    ["No Perks"] = true, ["No Skills"] = true,
+    ["Nightmare"] = true, ["Fatigue"] = true, ["Evolution"] = true,
+}
+local S_MODIFIERS = {}
+for _, name in ipairs(MODIFIERS) do
+    if not S_SKIP[name] then
+        table.insert(S_MODIFIERS, name)
+    end
+end
 local activeMods = MODIFIERS
 -- crit = true: nếu rà soát xong vẫn còn sót modifier thì DỪNG hẳn bước này lại (không đi tiếp BACK/KICK/START),
 -- để lùi lại và thử tạo mission lại từ đầu, thay vì lọt vào START với modifier chưa chọn đủ.
@@ -522,15 +534,23 @@ end
 local CEILING_RANK = "S+"
 local blockedS = false -- true khi game báo chưa đủ Prestige 3: chỉ chọn tối đa A-
 
--- true nếu rank r cao hơn CEILING_RANK (ví dụ A+, S-, S, S+)
-local function rankTooHigh(r)
-    return r ~= nil and RANK_INDEX[r] ~= nil and RANK_INDEX[r] > RANK_INDEX[blockedS and "A-" or CEILING_RANK]
-end
-
 -- Chọn độ khó thủ công trong menu: "Hardest" (mặc định: leo tới mức cao nhất) hoặc
 -- 1 mức cụ thể (A-, A, A+, S-) -> chỉ tạo đúng mức đó, không leo/lùi sang mức khác.
 local state = { count = 0, inMission = false, stopCreate = false }
-local DIFF_OPTIONS = { "Hardest", "A-", "S-" }
+local NO_S = "Hardest no S-" -- leo cao nhất như Hardest nhưng không bao giờ tạo S- trở lên
+local DIFF_OPTIONS = { "Hardest", NO_S, "A-", "S-" }
+
+-- Mức cao nhất được phép tạo ở chế độ Hardest / Hardest no S-
+local function ceilingRank()
+    if blockedS then
+        return "A-"
+    end
+    return state.targetDifficulty == NO_S and "A+" or CEILING_RANK
+end
+
+local function rankTooHigh(r)
+    return r ~= nil and RANK_INDEX[r] ~= nil and RANK_INDEX[r] > RANK_INDEX[ceilingRank()]
+end
 
 -- Trả về mức được chọn thủ công, hoặc nil nếu đang để "Hardest" (dùng logic mặc định như cũ)
 local function targetRank()
@@ -611,9 +631,38 @@ local function cycleLimit()
     return noLeave() and CONFIG.HighRankCycle or CONFIG.MissionsPerCycle
 end
 
+-- ======================= LƯU TRẠNG THÁI + CÀI ĐẶT GUI =======================
+local STATE_FILE = "aotr_farm_state.json"
+
+pcall(function()
+    local data
+    if typeof(isfile) == "function" and isfile(STATE_FILE) then
+        data = HttpService:JSONDecode(readfile(STATE_FILE))
+    else
+        data = env.AOTR_FARM_STATE
+    end
+    for k, v in pairs(data or {}) do
+        state[k] = v
+    end
+end)
+
+state.targetDifficulty = state.targetDifficulty or "Hardest"
+savedLevel = state.levelUser == player.UserId and state.level or nil -- không dùng cấp của acc khác
+autoEnabled = state.auto ~= false
+state.modDone = {} -- chạy lại script thì không nhớ modifier đã bấm dở
+state.stopCreate = false -- nút DỪNG không lưu: chạy lại script luôn về "DỪNG tạo mission"
+
+local function saveState()
+    env.AOTR_FARM_STATE = state
+    if typeof(writefile) == "function" then
+        pcall(function()
+            writefile(STATE_FILE, HttpService:JSONEncode(state))
+        end)
+    end
+end
+
 -- ======================= MENU (tạo sớm nhất có thể) =======================
 local createMission -- khai báo trước, định nghĩa ở dưới
-local saveState
 local flowDeadline = 0 -- mốc thời gian (tick()) phải xong cả luồng tạo mission; giới hạn tổng 60s
 
 local function buildMenu()
@@ -640,7 +689,7 @@ local function buildMenu()
 
     local frame = Instance.new("Frame")
     frame.Size = UDim2.fromOffset(250, 256)
-    frame.Position = UDim2.new(0, 15, 0, 60)
+    frame.Position = UDim2.fromOffset(state.miniX or 15, state.miniY or 60)
     frame.BackgroundColor3 = Color3.new(0, 0, 0)
     frame.BorderSizePixel = 0
     frame.Active = true
@@ -796,6 +845,8 @@ local function buildMenu()
             x.Parent = p
             Instance.new("UICorner", x).CornerRadius = UDim.new(0, 6)
             x.Activated:Connect(function()
+                state.statOpen = false
+                saveState()
                 p:Destroy()
             end)
 
@@ -811,9 +862,13 @@ local function buildMenu()
             end)
         end)
     end
-    checkStatBtn.MouseButton1Click:Connect(showStat)
-    task.delay(0.3, function() -- bật script là tự mở bảng stat
-        if gui.Parent then
+    checkStatBtn.MouseButton1Click:Connect(function()
+        state.statOpen = true
+        saveState()
+        showStat()
+    end)
+    task.delay(0.3, function() -- tự mở bảng stat, trừ khi lần trước đã bấm X
+        if gui.Parent and state.statOpen ~= false then
             showStat()
         end
     end)
@@ -825,7 +880,6 @@ local function buildMenu()
         diffBtn.Text = "Độ khó: " .. (state.targetDifficulty or "Hardest")
     end
     refreshDiff()
-    env.AOTR_REFRESH_DIFF = refreshDiff
     diffBtn.MouseButton1Click:Connect(function()
         local cur = state.targetDifficulty or "Hardest"
         local idx = 1
@@ -859,7 +913,6 @@ local function buildMenu()
         stopBtn.Text = state.stopCreate and "Cho phép tạo mission lại" or "DỪNG tạo mission"
     end
     refreshStop()
-    env.AOTR_REFRESH_STOP = refreshStop
 
     stopBtn.MouseButton1Click:Connect(function()
         state.stopCreate = not state.stopCreate
@@ -884,6 +937,8 @@ local function buildMenu()
 
     autoBtn.MouseButton1Click:Connect(function()
         autoEnabled = not autoEnabled
+        state.auto = autoEnabled
+        saveState()
         refreshAuto()
         log(autoEnabled and "Đã bật tự động" or "Đã tắt tự động")
     end)
@@ -927,8 +982,13 @@ local function buildMenu()
         frame.Visible = open
         mini.Visible = not open
     end
+    local function chooseOpen(open) -- người dùng tự bấm thì nhớ lại
+        setOpen(open)
+        state.menuOpen = open
+        saveState()
+    end
     minusBtn.Activated:Connect(function()
-        setOpen(false)
+        chooseOpen(false)
     end)
     local miniDrag, miniStart, miniPos
     local miniMoved = false
@@ -959,11 +1019,13 @@ local function buildMenu()
     end))
     mini.Activated:Connect(function()
         if not miniMoved then
-            setOpen(true) -- chỉ mở khi bấm, không mở khi vừa kéo
+            chooseOpen(true) -- chỉ mở khi bấm, không mở khi vừa kéo
         end
     end)
-    task.delay(1, function() -- hiện 1 giây rồi tự thu gọn
-        setOpen(false)
+    task.delay(1, function() -- hiện 1 giây rồi thu gọn, trừ khi lần trước để mở
+        if not state.menuOpen then
+            setOpen(false)
+        end
     end)
 
     -- Kéo thả bằng thanh tiêu đề
@@ -972,8 +1034,10 @@ local function buildMenu()
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging, dragStart, startPos = true, input.Position, frame.Position
             input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
+                if input.UserInputState == Enum.UserInputState.End and dragging then
                     dragging = false
+                    state.miniX, state.miniY = frame.Position.X.Offset, frame.Position.Y.Offset
+                    saveState()
                 end
             end)
         end
@@ -1102,7 +1166,6 @@ end
 -- ======================= TỰ LÊN ĐỘ KHÓ CAO NHẤT =======================
 local MAX_DIFF_PRESSES = 40
 local SPAM_GAP = 0.015  -- giây nghỉ giữa 2 lần bấm ">" khi spam lên rank (nhỏ hơn = nhanh hơn)
-local SPAM_STUCK = 3    -- bấm liên tiếp ngần này lần mà rank không đổi thì coi như hết nấc
 
 -- Ghép toàn bộ chữ đang hiện trong khung Difficulty (rank E, E-, ... S-) để so sánh trước/sau khi bấm
 local function diffSignature()
@@ -1167,13 +1230,6 @@ local function checkPrestigeBlock()
                     or string.find(string.lower(d.Text), "prestige 3", 1, true))
                     and string.find(d.Text, "+", 1, true) and visible(d) then
                     blockedS = true
-                    if state.targetDifficulty == "S-" then
-                        state.targetDifficulty = "A-"
-                        saveState()
-                        if env.AOTR_REFRESH_DIFF then
-                            env.AOTR_REFRESH_DIFF()
-                        end
-                    end
                     log("Chưa đủ Prestige 3 -> chỉ chọn tối đa A-")
                     return true
                 end
@@ -1226,29 +1282,6 @@ local function findBackward()
     return nil
 end
 
--- Đã biết mức cao nhất từng tạo được (state.rank) thì đi thẳng tới đó, không dò mù từ đầu nữa.
--- Màn hình độ khó luôn bắt đầu ở mức thấp nhất mỗi lần mở lại, nên cứ bấm ">" cho tới khi đúng chữ đã lưu.
-local function goToKnownRank(target)
-    local tries = 0
-    while tries < MAX_DIFF_PRESSES do
-        if state.stopCreate or env.AOTR_SESSION ~= SESSION or tick() > flowDeadline then
-            return false
-        end
-        closeNotifyIfAny(0)
-        if parseRank(diffSignature()) == target then
-            return true
-        end
-        local btn = findForward()
-        if not btn then
-            break -- hết nấc trước khi tới mức đã lưu (mức tối đa có thể đã giảm) -> để pressCreate tự lùi
-        end
-        quickPress(btn)
-        tries += 1
-        task.wait(SPAM_GAP)
-    end
-    return true -- dù chưa chắc đúng mức đã lưu, cứ để pressCreate thử rồi tự lùi nếu cần
-end
-
 -- Đi tới ĐÚNG 1 mức cụ thể (dùng cho chế độ chọn độ khó thủ công): bấm ">" nếu đang thấp hơn,
 -- bấm "<" nếu đang cao hơn, dừng khi khớp đúng mức, không quan tâm CEILING_RANK (người dùng tự chọn rồi).
 local function goToExactRank(target)
@@ -1296,8 +1329,9 @@ local function pressMaxDifficulty(step)
     -- Vừa bấm ">" vừa kiểm tra độ khó hiện tại sau MỖI lần bấm,
     -- dừng lại đúng lúc tới mức trần cho phép (CEILING_RANK). Không bấm mù một loạt rồi mới dò nữa.
     -- Nếu lỡ vọt quá trần (ví dụ nhảy thẳng lên S-) thì lùi lại ngay, không tạo ở mức đó.
-    log("Dò độ khó, mục tiêu tối đa cho phép: " .. CEILING_RANK)
+    log("Dò độ khó, mục tiêu tối đa cho phép: " .. ceilingRank())
     local presses = 0
+    local overshot = false -- đã vọt quá trần: chỉ lùi, không bấm ">" lại (tránh tiến/lùi vô tận)
     while presses < MAX_DIFF_PRESSES do
         if state.stopCreate or env.AOTR_SESSION ~= SESSION or tick() > flowDeadline then
             return false
@@ -1305,20 +1339,22 @@ local function pressMaxDifficulty(step)
         closeNotifyIfAny(0)
         local cur = parseRank(diffSignature())
 
-        if cur == (blockedS and "A-" or CEILING_RANK) then
+        if cur == ceilingRank() or (overshot and cur and not rankTooHigh(cur)) then
             log("Đã tới đúng mức trần cho phép:", cur)
             return true
         end
 
         if rankTooHigh(cur) then
             -- Vọt quá trần (A+, S-, S, S+...): lùi lại ngay, không bấm ">" thêm nữa
-            log("Vọt quá trần (" .. tostring(cur) .. "), lùi về " .. CEILING_RANK)
+            log("Vọt quá trần (" .. tostring(cur) .. "), lùi lại")
             local back = findBackward()
             if not back then
                 return true
             end
             quickPress(back)
-            task.wait(SPAM_GAP)
+            overshot = true
+            presses += 1
+            task.wait(0.08)
         else
             local btn = findForward()
             if not btn then
@@ -1431,7 +1467,7 @@ local function pressCreate(step)
                 log("Đang ở mức quá cao (" .. tostring(curRank) .. ") nhưng không lùi được")
                 return false
             end
-            log("Mức \"" .. tostring(curRank) .. "\" vượt trần cho phép (" .. CEILING_RANK .. "), lùi xuống, không tạo ở mức này")
+            log("Mức \"" .. tostring(curRank) .. "\" vượt trần cho phép (" .. ceilingRank() .. "), lùi xuống, không tạo ở mức này")
             quickPress(back)
             task.wait(0.08)
         else
@@ -1482,10 +1518,8 @@ end
 -- ======================= CHỌN MODIFIER (nhanh + kiểm tra từng cái) =======================
 local MOD_VERIFY_WAIT = 0.4 -- chờ tối đa bấy nhiêu giây để thấy ô modifier đổi trạng thái sau khi bấm
 local MOD_GAP = 0.008       -- nghỉ giữa 2 modifier
-local MOD_RETRIES = 3       -- số vòng bấm lại cho những modifier chưa chắc đã bật
-local MOD_SWEEPS = 3        -- số lần rà soát lại toàn bộ sau khi bấm xong
--- Các cách bấm: lần đầu dùng phím Enter, bấm lại thì đổi sang cách khác phòng khi cách cũ bị game bỏ qua
-local METHODS = { "key", "activated", "click", "mouse" }
+-- Các cách bấm: gọi thẳng nút / chuột trước; phím Enter (dễ bị khung điều hướng nhảy lệch) để cuối
+local METHODS = { "activated", "click", "mouse", "key" }
 
 local function modPath(name)
     return { "Interface", "Missions", "Info", "Main", "Info", "Modifiers", "Options", name, "Interact" }
@@ -1568,11 +1602,23 @@ local function activate(btn, method)
         method = "mouse"
     end
     if method == "mouse" then
+        local sf = btn:FindFirstAncestorWhichIsA("ScrollingFrame")
+        if sf then
+            pcall(scrollTo, btn)
+            local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y / 2
+            if cy < sf.AbsolutePosition.Y or cy > sf.AbsolutePosition.Y + sf.AbsoluteSize.Y then
+                return
+            end
+        end
         local p, s, i = btn.AbsolutePosition, btn.AbsoluteSize, GuiService:GetGuiInset()
         local x, y = p.X + s.X / 2, p.Y + s.Y / 2 + i.Y
         VIM:SendMouseButtonEvent(x, y, 0, true, game, 1)
         task.wait(0.03)
         VIM:SendMouseButtonEvent(x, y, 0, false, game, 1)
+        task.wait(0.03)
+        pcall(function()
+            VIM:SendMouseMoveEvent(0, 0, game)
+        end)
         return
     end
     -- "key": chọn nút rồi gõ Enter (giống macro)
@@ -1583,9 +1629,13 @@ local function activate(btn, method)
         end)
         task.wait(0.04)
     end
-    if not (GuiService.SelectedObject == btn and tap(Enum.KeyCode.Return, 0.03)) then
-        press(btn)
+    if GuiService.SelectedObject == btn then -- khung điều hướng nhảy chỗ khác thì không gõ Enter
+        tap(Enum.KeyCode.Return, 0.03)
+        task.wait(0.1)
     end
+    pcall(function()
+        GuiService.SelectedObject = nil
+    end)
 end
 
 -- Đọc ô cho tới khi 2 lần liên tiếp giống nhau (hiệu ứng chuyển màu / hover đã xong)
@@ -1612,7 +1662,7 @@ end
 -- Cách kiểm tra: chụp ô lúc CHƯA chọn (base) và lúc ĐANG chọn (sel, có thể có hiệu ứng hover).
 -- Sau khi bấm, chỉ khi ô khác cả base lẫn sel mới tính là đã bật/tắt -> hiệu ứng hover không bị nhầm là bật.
 local function tryToggle(name, verify, findTimeout, rec, method)
-    method = method or "key"
+    method = method or METHODS[1]
     local path = modPath(name)
     local btn
     local deadline = tick() + findTimeout
@@ -1640,8 +1690,8 @@ local function tryToggle(name, verify, findTimeout, rec, method)
     local box = btn.Parent or btn
     local base, sel, noisy
     if verify ~= false then
-        -- bỏ chọn ô này (nếu đang chọn) để đọc trạng thái "thật"
-        if GuiService.SelectedObject == btn then
+        -- bỏ khung điều hướng (dù đang ở đâu) để đọc trạng thái "thật"
+        if GuiService.SelectedObject ~= nil then
             pcall(function()
                 GuiService.SelectedObject = nil
             end)
@@ -1726,36 +1776,23 @@ local function sweep(rec)
 end
 
 local function pressModifiers(step)
-    -- verify: nil = chưa biết | true = thấy ô đổi khi bấm | false = không thấy -> bấm đúng 1 lần mỗi nút
-    -- Tốc độ bấm/kiểm tra từng ô GIỮ NGUYÊN như cũ - MOD_GAP/MOD_VERIFY_WAIT/METHODS không đổi.
-    -- Rà soát lặp THẬT: còn sót modifier là còn bấm lại/quét lại, không báo "đã rà soát lại" khống nữa;
-    -- nếu tới hết flowDeadline (giới hạn 1 phút của cả luồng tạo mission) vẫn còn sót thì trả về false
-    -- để KHÔNG đi tiếp sang BACK/KICK/START.
-    local modDeadline = flowDeadline
     local r = state.rank
     if r and RANK_INDEX[r] and RANK_INDEX[r] >= RANK_INDEX["S-"] then
         activeMods = S_MODIFIERS
-        log("Mission " .. r .. ": chỉ bật No Perks + No Skills")
+        log("Mission " .. r .. ": bỏ qua No Perks, No Skills; Nightmare, Fatigue, Evolution đã tự bật")
     else
         activeMods = MODIFIERS
     end
-    local verify = nil
-    local changedN, sameN = 0, 0
     local rec = { off = {}, pending = {}, first = true }
-    local todo, kind = {}, {}
 
-    -- Những modifier đã bấm xong từ lần trước (nếu đang làm dở thì bỏ qua, không bấm lại kẻo bị tắt)
+    -- Modifier đã bấm xong từ lần trước thì bỏ qua, không bấm lại kẻo bị tắt
     local done = state.modDone
     if type(done) ~= "table" then
         done = {}
         state.modDone = done
     end
-    local function markDone(name)
-        done[name] = true
-        saveState()
-    end
 
-    -- Đợi bảng modifier hiện xong hẳn (hết hiệu ứng mờ dần) rồi mới bấm, tránh hụt mấy ô đầu
+    -- Đợi bảng modifier hiện xong hẳn rồi mới bấm
     local t0 = tick()
     local firstBtn
     repeat
@@ -1767,114 +1804,64 @@ local function pressModifiers(step)
         snapStable(firstBtn.Parent or firstBtn, 0.2, 1.5)
     end
 
-    -- Vòng 1: bấm lần lượt cả danh sách
+    local good -- cách bấm đã thấy có tác dụng, dùng cho các ô sau
+    local todo = {}
     for _, name in ipairs(activeMods) do
         if not done[name] then
-            local r = tryToggle(name, verify, rec.first and 4 or 2, rec, "key")
-            if r == "stop" then
-                return false
-            elseif r == "changed" then
-                changedN += 1
-                verify = true
-                markDone(name)
-            elseif r == "pressed" then
-                markDone(name)
-            elseif r == "same" then
-                sameN += 1
-                table.insert(todo, name)
-                kind[name] = "same"
-                -- Phải thấy "không đổi" ở 4 nút liên tiếp mới kết luận là không kiểm tra được
-                -- (1-2 nút đầu bấm hụt vì bảng mới mở là chuyện bình thường)
-                if verify == nil and changedN == 0 and sameN >= 4 then
-                    verify = false
-                    log("Không thấy ô modifier đổi trạng thái -> bấm 1 lần mỗi nút")
+            table.insert(todo, name)
+        end
+    end
+
+    while tick() < flowDeadline do
+        local again = {}
+        for _, name in ipairs(todo) do
+            -- thử cách đang tốt trước, không ăn thì đổi lần lượt
+            local order = { good }
+            for _, m in ipairs(METHODS) do
+                if m ~= good then
+                    table.insert(order, m)
                 end
-            elseif r == "missing" then
-                table.insert(todo, name)
-                kind[name] = "missing"
+            end
+            local result = "same"
+            for _, method in ipairs(order) do
+                if tick() > flowDeadline then
+                    break
+                end
+                result = tryToggle(name, true, 2, rec, method)
+                if result == "changed" then
+                    good = method
+                end
+                if result ~= "same" then
+                    break
+                end
+            end
+            if result == "stop" then
+                return false
+            elseif result == "changed" or result == "pressed" then
+                done[name] = true
+                saveState()
+            else
+                table.insert(again, name)
             end
             task.wait(MOD_GAP)
         end
-    end
-
-    -- Nếu không kiểm tra được thì không bấm lại những nút "same" (bấm lại có thể làm TẮT modifier),
-    -- cũng không có cách nào rà soát thêm -> coi như xong (không có gì để kiểm chứng).
-    if verify ~= true then
-        local keep = {}
-        for _, name in ipairs(todo) do
-            if kind[name] == "missing" then
-                table.insert(keep, name)
-            end
-        end
-        todo = keep
-        -- vẫn cố bấm lại những cái "missing" vài vòng, phòng khi bảng mới cuộn xong
-        for round = 1, MOD_RETRIES do
-            if #todo == 0 or tick() > modDeadline then
-                break
-            end
-            local again = {}
-            for _, name in ipairs(todo) do
-                local r = tryToggle(name, verify, 2, rec, METHODS[round + 1] or "key")
-                if r == "stop" then
-                    return false
-                end
-                if r == "pressed" then
-                    markDone(name)
-                else
-                    table.insert(again, name)
-                end
-                task.wait(MOD_GAP)
-            end
-            todo = again
-        end
-        if #todo > 0 then
-            log("Sót modifier (không kiểm tra được trạng thái):", table.concat(todo, ", "))
-        else
-            log(("Đã bấm đủ %d modifier (không kiểm tra được trạng thái)"):format(#activeMods))
-        end
-        return #todo == 0
-    end
-
-    -- Rà soát THẬT: lặp bấm lại + quét lại toàn bộ cho tới khi không còn sót gì, hoặc hết giờ (modDeadline, 15s).
-    -- Không còn kiểu "thử đúng MOD_RETRIES vòng rồi mặc kệ" nữa - cứ còn sót là còn làm tiếp.
-    local methodI = 1
-    while tick() < modDeadline do
-        if #todo > 0 then
-            methodI += 1
-            log(("Bấm lại %d modifier: %s"):format(#todo, table.concat(todo, ", ")))
-            local again = {}
-            for _, name in ipairs(todo) do
-                if tick() > modDeadline then
-                    table.insert(again, name)
-                else
-                    local r = tryToggle(name, true, 2, rec, METHODS[methodI] or METHODS[#METHODS])
-                    if r == "stop" then
-                        return false
-                    end
-                    if r == "changed" or r == "pressed" then
-                        markDone(name)
-                    else
-                        table.insert(again, name)
-                    end
-                    task.wait(MOD_GAP)
-                end
-            end
-            todo = again
-        end
+        todo = again
 
         if #todo == 0 then
-            -- Quét lại cả 12 ô xem có cái nào tự bị tắt lại không; nếu sạch thì MỚI thật sự coi là xong
-            local bad = sweep(rec)
+            local bad = sweep(rec) -- rà lại, ô nào bị tắt thì bấm tiếp
             if #bad == 0 then
-                log(("Đã bật đủ %d modifier (đã rà soát lại thật sự)"):format(#activeMods))
+                log(("Đã bật đủ %d modifier"):format(#activeMods))
                 return true
             end
-            log(("Rà soát: %d modifier đang tắt: %s"):format(#bad, table.concat(bad, ", ")))
+            log("Modifier đang tắt, bấm lại:", table.concat(bad, ", "))
             todo = bad
+        else
+            log("Chưa bật được, thử lại:", table.concat(todo, ", "))
+            task.wait(0.2)
         end
     end
 
-    log("Sót modifier (đã rà soát nhưng vẫn chưa bật hết, quá giờ):", table.concat(todo, ", "))
+    log("Hết giờ, còn sót modifier:", table.concat(todo, ", "))
     return false
 end
 
@@ -2003,65 +1990,6 @@ end
 local function pressStart(step)
     kickOthers(6)
     return pressStep(step)
-end
-
--- ======================= LƯU TRẠNG THÁI =======================
-local STATE_FILE = "aotr_farm_state.json"
-
-pcall(function()
-    if typeof(isfile) == "function" and isfile(STATE_FILE) then
-        local data = HttpService:JSONDecode(readfile(STATE_FILE))
-        state.count = data.count or 0
-        state.inMission = data.inMission or false
-        state.stopCreate = data.stopCreate or false
-        state.lobbyPlaceId = data.lobbyPlaceId
-        state.total = data.total
-        state.rank = data.rank
-        state.stats = data.stats
-        state.prestige = data.prestige
-        state.level, state.levelUser = data.level, data.levelUser
-        state.miniX, state.miniY = data.miniX, data.miniY
-        state.stage = data.stage
-        state.modDone = data.modDone
-        state.targetDifficulty = data.targetDifficulty
-    elseif env.AOTR_FARM_STATE then
-        state.count = env.AOTR_FARM_STATE.count or 0
-        state.inMission = env.AOTR_FARM_STATE.inMission or false
-        state.stopCreate = env.AOTR_FARM_STATE.stopCreate or false
-        state.lobbyPlaceId = env.AOTR_FARM_STATE.lobbyPlaceId
-        state.total = env.AOTR_FARM_STATE.total
-        state.rank = env.AOTR_FARM_STATE.rank
-        state.stats = env.AOTR_FARM_STATE.stats
-        state.prestige = env.AOTR_FARM_STATE.prestige
-        state.level, state.levelUser = env.AOTR_FARM_STATE.level, env.AOTR_FARM_STATE.levelUser
-        state.miniX, state.miniY = env.AOTR_FARM_STATE.miniX, env.AOTR_FARM_STATE.miniY
-        state.stage = env.AOTR_FARM_STATE.stage
-        state.modDone = env.AOTR_FARM_STATE.modDone
-        state.targetDifficulty = env.AOTR_FARM_STATE.targetDifficulty
-    end
-end)
-
-state.targetDifficulty = state.targetDifficulty or "Hardest"
-if env.AOTR_REFRESH_DIFF then
-    pcall(env.AOTR_REFRESH_DIFF) -- hiện lại độ khó đã lưu
-end
-savedLevel = state.levelUser == player.UserId and state.level or nil -- không dùng cấp của acc khác
-
--- Chạy lại script thì luôn bắt đầu sạch: không còn DỪNG, không nhớ modifier đã bấm dở
-state.stopCreate = false
-state.modDone = {}
-
-if env.AOTR_REFRESH_STOP then
-    pcall(env.AOTR_REFRESH_STOP)
-end
-
-saveState = function()
-    env.AOTR_FARM_STATE = state
-    if typeof(writefile) == "function" then
-        pcall(function()
-            writefile(STATE_FILE, HttpService:JSONEncode(state))
-        end)
-    end
 end
 
 -- ======================= LƯU SỐ DƯ Ở LOBBY ĐỂ XEM TRONG TRẬN =======================
@@ -2295,6 +2223,9 @@ local function rejoin(code)
     task.spawn(function()
         for attempt = 1, 30 do
             task.wait(attempt == 1 and 5 or 12)
+            if env.AOTR_SESSION ~= SESSION then
+                return
+            end
             local placeId = (CONFIG.LobbyPlaceId ~= 0 and CONFIG.LobbyPlaceId) or state.lobbyPlaceId or game.PlaceId
             local ok, err = pcall(function()
                 TeleportService:Teleport(placeId, player)
@@ -2361,12 +2292,13 @@ local function titleVisible()
 end
 
 -- Bấm liên tục nút nào đang hiện cho tới khi qua hẳn màn hình tiêu đề
-local function enterLobby()
+local function enterLobby(manual)
     log("Đang vào lobby...")
+    table.clear(pressedOnce)
     local lastPress = {}
     local deadline = tick() + 30
     local goneSince
-    while tick() < deadline and env.AOTR_SESSION == SESSION and autoEnabled do
+    while tick() < deadline and env.AOTR_SESSION == SESSION and (manual or autoEnabled) do
         local found = false
         pcall(readSlotLevel)
         if slotLevel and (slotLevel ~= state.level or state.levelUser ~= player.UserId) then
@@ -2462,7 +2394,7 @@ end
 
 local forceFresh = false -- làm tiếp mà vẫn lỗi thì lần sau làm lại từ đầu
 
-createMission = function()
+local function runCreateMission()
     if creating then
         return false
     end
@@ -2470,7 +2402,7 @@ createMission = function()
     local success = true
     -- Ưu tiên vào lobby trước rồi mới tạo mission
     if titleVisible() then
-        enterLobby()
+        enterLobby(true)
         local deadline = tick() + 30
         while (titleVisible() or not lobbyVisible()) and tick() < deadline do
             task.wait(0.3)
@@ -2529,6 +2461,10 @@ createMission = function()
             runner = pressStart
         end
         local ok, pressed = pcall(runner, step)
+        task.wait(0.1)
+        pcall(function()
+            GuiService.SelectedObject = nil -- không để khung điều hướng nằm lại rồi nhảy lung tung
+        end)
         if not ok then
             log("Lỗi ở bước", step.label, tostring(pressed))
         end
@@ -2568,6 +2504,20 @@ createMission = function()
     firstCreateDone = true
     creating = false
     return success
+end
+
+createMission = function()
+    if creating then
+        return false
+    end
+    local ok, result = pcall(runCreateMission)
+    if not ok then
+        creating = false
+        nextCreate = tick() + 5
+        log("Lỗi khi tạo mission:", tostring(result))
+        return false
+    end
+    return result
 end
 
 -- ======================= KẾT THÚC MISSION =======================
