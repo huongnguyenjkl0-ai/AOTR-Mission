@@ -123,11 +123,14 @@ local MODIFIERS = {
     "No Perks", "No Skills", "No Memories", "Nightmare", "Oddball", "Injury Prone",
     "Chronic Injuries", "Fog", "Glass Cannon", "Time Trial", "Fatigue", "Evolution",
 }
+-- Mission S- (hoặc cao hơn) chỉ bật 2 modifier này; muốn đổi thì sửa danh sách ở đây
+local S_MODIFIERS = { "No Perks", "No Skills" }
+local activeMods = MODIFIERS
 -- crit = true: nếu rà soát xong vẫn còn sót modifier thì DỪNG hẳn bước này lại (không đi tiếp BACK/KICK/START),
 -- để lùi lại và thử tạo mission lại từ đầu, thay vì lọt vào START với modifier chưa chọn đủ.
 add("Chọn modifier", 0.06, nil, { special = "mods", crit = true, id = "mods" })
 
-add("BACK", 0.15, { "Interface", "Missions", "Info", "Main", "Info", "Modifiers", "Modifiers_Buttons", "Modifiers_Return" }, { text = "BACK", id = "back" })
+add("BACK", 0.15, { "Interface", "Missions", "Info", "Main", "Info", "Modifiers", "Modifiers_Buttons", "Modifiers_Return" }, { text = "BACK", id = "back", special = "back" })
 -- KICK hết người chơi khác trước khi START (xử lý ở pressKick / pressStart bên dưới)
 add("KICK", 0.06, nil, { special = "kick", crit = false, id = "kick" })
 add("START", 0.4, { "Interface", "Missions", "Info", "Main", "Info", "Main", "Info_Buttons", "Begin" },
@@ -1710,7 +1713,7 @@ local function sweep(rec)
     end)
     task.wait(0.15)
     local bad = {}
-    for _, name in ipairs(MODIFIERS) do
+    for _, name in ipairs(activeMods) do
         local offSig = rec.off[name]
         if offSig then
             local btn = findByPath(modPath(name))
@@ -1729,6 +1732,13 @@ local function pressModifiers(step)
     -- nếu tới hết flowDeadline (giới hạn 1 phút của cả luồng tạo mission) vẫn còn sót thì trả về false
     -- để KHÔNG đi tiếp sang BACK/KICK/START.
     local modDeadline = flowDeadline
+    local r = state.rank
+    if r and RANK_INDEX[r] and RANK_INDEX[r] >= RANK_INDEX["S-"] then
+        activeMods = S_MODIFIERS
+        log("Mission " .. r .. ": chỉ bật No Perks + No Skills")
+    else
+        activeMods = MODIFIERS
+    end
     local verify = nil
     local changedN, sameN = 0, 0
     local rec = { off = {}, pending = {}, first = true }
@@ -1750,7 +1760,7 @@ local function pressModifiers(step)
     local firstBtn
     repeat
         task.wait(0.05)
-        firstBtn = findByPath(modPath(MODIFIERS[1]))
+        firstBtn = findByPath(modPath(activeMods[1]))
     until (firstBtn and visible(firstBtn)) or tick() - t0 > 4
     if firstBtn then
         task.wait(0.8)
@@ -1758,7 +1768,7 @@ local function pressModifiers(step)
     end
 
     -- Vòng 1: bấm lần lượt cả danh sách
-    for _, name in ipairs(MODIFIERS) do
+    for _, name in ipairs(activeMods) do
         if not done[name] then
             local r = tryToggle(name, verify, rec.first and 4 or 2, rec, "key")
             if r == "stop" then
@@ -1820,7 +1830,7 @@ local function pressModifiers(step)
         if #todo > 0 then
             log("Sót modifier (không kiểm tra được trạng thái):", table.concat(todo, ", "))
         else
-            log(("Đã bấm đủ %d modifier (không kiểm tra được trạng thái)"):format(#MODIFIERS))
+            log(("Đã bấm đủ %d modifier (không kiểm tra được trạng thái)"):format(#activeMods))
         end
         return #todo == 0
     end
@@ -1856,7 +1866,7 @@ local function pressModifiers(step)
             -- Quét lại cả 12 ô xem có cái nào tự bị tắt lại không; nếu sạch thì MỚI thật sự coi là xong
             local bad = sweep(rec)
             if #bad == 0 then
-                log(("Đã bật đủ %d modifier (đã rà soát lại thật sự)"):format(#MODIFIERS))
+                log(("Đã bật đủ %d modifier (đã rà soát lại thật sự)"):format(#activeMods))
                 return true
             end
             log(("Rà soát: %d modifier đang tắt: %s"):format(#bad, table.concat(bad, ", ")))
@@ -1865,6 +1875,61 @@ local function pressModifiers(step)
     end
 
     log("Sót modifier (đã rà soát nhưng vẫn chưa bật hết, quá giờ):", table.concat(todo, ", "))
+    return false
+end
+
+-- ======================= BẤM TRỞ LẠI (BACK) CHẮC CHẮN =======================
+-- Thử nhiều cách bấm lần lượt, sau mỗi lần kiểm tra bảng modifier đã đóng chưa; chưa thì đổi cách khác.
+local BACK_TEXTS = { ["BACK"] = true, ["TRỞ LẠI"] = true, ["Trở lại"] = true, ["Trở Lại"] = true }
+
+local function findBackButton(step)
+    local b = findByPath(step.path)
+    if isButton(b) and visible(b) then
+        return b
+    end
+    local pg = playerGui()
+    for _, d in ipairs(pg and pg:GetDescendants() or {}) do
+        if isButton(d) and not isOwn(d) and visible(d) and BACK_TEXTS[(textOf(d):gsub("^%s+", ""):gsub("%s+$", ""))] then
+            return d
+        end
+    end
+    return nil
+end
+
+local function pressBack(step)
+    local methods = { "activated", "click", "key", "mouse" }
+    local deadline = tick() + 12
+    local tried = 0
+    while tick() < deadline do
+        if state.stopCreate or env.AOTR_SESSION ~= SESSION then
+            return false
+        end
+        local b = findBackButton(step)
+        if not b then
+            if tried > 0 then
+                return true -- đã bấm và nút biến mất = bảng đã đóng
+            end
+            task.wait(0.05)
+        else
+            pcall(waitStable, b, 0.5)
+            tried += 1
+            local m = methods[((tried - 1) % #methods) + 1]
+            log("Bấm: BACK (" .. m .. ")")
+            if m ~= "key" then
+                pcall(function()
+                    GuiService.SelectedObject = nil -- khỏi để ô modifier cuối còn đang được chọn
+                end)
+            end
+            pcall(activate, b, m)
+            local t0 = tick()
+            repeat
+                task.wait(0.05)
+            until not b.Parent or not shown(b) or tick() - t0 > 0.6
+            if not b.Parent or not shown(b) then
+                return true
+            end
+        end
+    end
     return false
 end
 
@@ -2456,6 +2521,8 @@ createMission = function()
             runner = pressCreate
         elseif step.special == "mods" then
             runner = pressModifiers
+        elseif step.special == "back" then
+            runner = pressBack
         elseif step.special == "kick" then
             runner = pressKick
         elseif step.special == "start" then
